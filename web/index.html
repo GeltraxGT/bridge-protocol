@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bridge Protocol — in-browser simulation demo</title>
+<meta name="description" content="Bridge Protocol demo: load limits, congestion tolls, inspection closures, drawbridge openings and resonance danger from synchronised load.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#controls">Skip to controls</a>
+<header>
+  <p class="eyebrow">Bridge Protocol · GeltraxGT</p>
+  <h1>A bridge with a load limit, a toll, and a resonance problem</h1>
+  <p class="lede">Vehicles are requests crossing a shared link between services. Admit too
+  much at once and the deck overloads; let coordinated clients march in step and the deck
+  starts to oscillate. Compare four admission policies on identical seeded demand.</p>
+  <p class="honest"><strong>Honest label:</strong> this is an in-browser simulation mirroring
+  the core rules in <code>CONTRACT.md</code> — load limit, congestion toll, inspection and
+  drawbridge closures, resonance from synchronised load. It is a self-contained JavaScript
+  model for illustration, not a measurement of any real bridge or production system, and
+  its numbers will not match the Python benchmark exactly.</p>
+</header>
+
+<main>
+  <section class="stage" aria-label="Bridge simulation">
+    <div id="loading" class="loading" role="status">Loading simulation…</div>
+    <canvas id="scene" width="960" height="420" role="img"
+      aria-label="Animated bridge over water. Vehicles queue on the left bank, cross the deck, and exit on the right. The deck oscillates when resonance amplitude grows. Text counters below give the exact state."></canvas>
+    <p id="status" class="status" role="status" aria-live="polite">Status: starting…</p>
+
+    <div class="meters">
+      <div class="meter">
+        <div class="meter-head"><span>Deck load vs safe limit</span><strong id="loadText">0 / 12</strong></div>
+        <div class="bar" aria-hidden="true"><div id="loadBar" class="fill load"></div><div class="limit-mark"></div></div>
+        <p id="loadNote" class="note">Load state: SAFE</p>
+      </div>
+      <div class="meter">
+        <div class="meter-head"><span>Resonance amplitude</span><strong id="ampText">0.00</strong></div>
+        <div class="bar" aria-hidden="true"><div id="ampBar" class="fill amp"></div><div class="danger-mark"></div></div>
+        <p id="ampNote" class="note">Resonance state: CALM (danger above 1.00)</p>
+      </div>
+      <div class="meter toll">
+        <div class="meter-head"><span>Current toll price</span><strong id="tollText">0.0</strong></div>
+        <p id="tollNote" class="note">Toll: none under this policy.</p>
+      </div>
+    </div>
+
+    <dl class="counters" aria-label="Counters in words">
+      <div><dt>Completed crossings</dt><dd id="cCompleted">0</dd></div>
+      <div><dt>Mean delay (ticks)</dt><dd id="cDelay">0.0</dd></div>
+      <div><dt>Overload ticks</dt><dd id="cOverload">0</dd></div>
+      <div><dt>Resonance danger ticks</dt><dd id="cDanger">0</dd></div>
+      <div><dt>Queued now</dt><dd id="cQueue">0</dd></div>
+      <div><dt>Abandoned (toll &gt; value)</dt><dd id="cAbandoned">0</dd></div>
+      <div><dt>Spawned</dt><dd id="cSpawned">0</dd></div>
+      <div><dt>Tick</dt><dd id="cTick">0</dd></div>
+    </dl>
+    <p class="legend">Legend: striped vehicles marked <strong>S</strong> are synchronised
+    (retry / cron herds marching in step); larger vehicles are heavier. Status is always
+    given in words above, never by colour alone.</p>
+  </section>
+
+  <section id="controls" class="controls" aria-label="Simulation controls">
+    <fieldset>
+      <legend>Admission policy</legend>
+      <div class="seg" role="radiogroup" aria-label="Admission policy">
+        <button type="button" data-policy="unlimited" aria-pressed="false">Unlimited</button>
+        <button type="button" data-policy="fixed" aria-pressed="false">Fixed limit</button>
+        <button type="button" data-policy="dynamic" aria-pressed="false">Dynamic toll</button>
+        <button type="button" data-policy="managed" aria-pressed="true">Managed</button>
+      </div>
+      <p id="policyNote" class="note"></p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Scenario (same seeded demand for every policy)</legend>
+      <div class="seg wrap" role="radiogroup" aria-label="Scenario">
+        <button type="button" data-scenario="steady" aria-pressed="false">Steady</button>
+        <button type="button" data-scenario="surge" aria-pressed="false">Surge</button>
+        <button type="button" data-scenario="synchronised" aria-pressed="true">Synchronised</button>
+        <button type="button" data-scenario="inspection" aria-pressed="false">Inspection</button>
+        <button type="button" data-scenario="drawbridge" aria-pressed="false">Drawbridge</button>
+      </div>
+      <p id="scenarioNote" class="note"></p>
+    </fieldset>
+
+    <div class="row">
+      <button type="button" id="pauseBtn" aria-pressed="false">Pause</button>
+      <button type="button" id="stepBtn">Step one tick</button>
+      <button type="button" id="restartBtn">Restart (same demand)</button>
+      <label class="check"><input type="checkbox" id="motionToggle"> Reduce motion</label>
+    </div>
+    <p class="note">Keyboard: Tab to any control, Enter or Space to activate. Switching
+    policy or scenario restarts on identical seeded demand, so comparisons are fair.
+    Reduced motion stops wave and deck animation; use “Step one tick” to advance manually.</p>
+  </section>
+
+  <section class="explain">
+    <h2>What to watch</h2>
+    <ul>
+      <li><strong>Unlimited</strong> admits everyone: watch overload ticks and the deck
+      oscillation under the synchronised scenario.</li>
+      <li><strong>Fixed</strong> holds the load limit with a flat toll, first-in-first-out —
+      safe, but queues (and delay) grow.</li>
+      <li><strong>Dynamic</strong> prices the queue: the toll rises with load, low-value
+      vehicles may abandon (counted, not hidden), aging stops starvation.</li>
+      <li><strong>Managed</strong> adds resonance desync — synchronised admissions are
+      staggered — so amplitude stays lower on the same demand.</li>
+      <li><strong>Inspection</strong> and <strong>drawbridge</strong> closures stop the road
+      regardless of policy: physics, not pricing. Queues form, then discharge.</li>
+    </ul>
+  </section>
+</main>
+<footer><p>Bridge Protocol — a research simulation. Simulation only; labelled everywhere.</p></footer>
+<script src="app.js"></script>
+</body>
+</html>
