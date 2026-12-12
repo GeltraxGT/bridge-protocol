@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Bridge Protocol command-line interface (simulation only).
+
+Usage:
+    bin/bridge demo [--policy P] [--scenario S]
+    bin/bridge sim  [--policy P] [--scenario S]
+    bin/bridge bench [--policy P] [--scenario S]
+
+``demo`` runs one simulation and explains the counters in words.
+``sim`` runs one simulation and prints its metrics as JSON.
+``bench`` runs all policies x scenarios over >=5 seeds (via
+``bench/bench.py``) and writes ``bench/results.json``.
+
+Exit codes: 0 success; 2 refusal (bridge core absent, or bad usage);
+1 runtime error. When the core (``bridge.simulate``, per CONTRACT.md)
+is absent, every subcommand refuses cleanly with exit 2 and fabricates
+nothing. Python standard library only.
+"""
+
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+POLICIES = ["unlimited", "fixed", "dynamic", "managed"]
+SCENARIOS = [
+    "steady",
+    "surge",
+    "synchronised",
+    "inspection_day",
+    "drawbridge_rush",
+    "mixed_heavy",
+]
+
+METRIC_KEYS = [
+    "spawned",
+    "completed",
+    "abandoned",
+    "deadline_misses",
+    "mean_delay",
+    "p95_delay",
+    "max_delay",
+    "max_load_ratio",
+    "overload_ticks",
+    "resonance_danger_ticks",
+    "max_amplitude",
+    "toll_revenue",
+    "mean_toll",
+    "jain_fairness",
+    "closure_wait_ticks",
+]
+
+
+class CoreAbsentError(Exception):
+    """Raised when the bridge core simulation cannot be imported."""
+
+
+def load_simulate():
+    """Return the core ``simulate`` callable or raise CoreAbsentError."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    try:
+        import bridge
+    except Exception as exc:
+        raise CoreAbsentError(
+            "bridge core is absent (cannot import 'bridge': %s). "
+            "Refusing to fabricate simulation results." % exc
+        ) from exc
+    simulate = getattr(bridge, "simulate", None)
+    if simulate is None:
+        try:
+            from bridge.sim import simulate as sim_simulate
+        except Exception as exc:
+            raise CoreAbsentError(
+                "bridge core is present but exposes no simulate() "
+                "(neither bridge.simulate nor bridge.sim.simulate: %s). "
+                "Refusing to fabricate simulation results." % exc
+            ) from exc
+        simulate = sim_simulate
+    if not callable(simulate):
+        raise CoreAbsentError(
+            "bridge.simulate is not callable. "
+            "Refusing to fabricate simulation results."
+        )
+    return simulate
+
+
+def run_one(policy, scenario, seed):
+    """Run one simulation; return its metrics dict."""
+    simulate = load_simulate()
+    metrics = simulate(policy, scenario, seed=seed)
+    if not isinstance(metrics, dict):
+        raise TypeError(
+            "simulate(%r, %r, seed=%r) returned %r, expected dict"
+            % (policy, scenario, seed, type(metrics).__name__)
+        )
+    return metrics
+
+
+def ordered_metrics(metrics):
+    items = [(k, metrics[k]) for k in METRIC_KEYS if k in metrics]
+    items += [(k, metrics[k]) for k in sorted(metrics) if k not in METRIC_KEYS]
+    return items
+
+
+def fmt(value):
+    if isinstance(value, float):
+        return "%.3f" % value
+    return str(value)
+
+
+def cmd_demo(args):
+    metrics = run_one(args.policy, args.scenario, args.seed)
+    print("Bridge Protocol demo (simulation only; see SPEC.md)")
+    print(
+        "Policy %r on scenario %r, seed %d. Identical seeded demand is "
+        "used for every policy, so runs are comparable." % (
+            args.policy, args.scenario, args.seed)
+    )
+    print()
+    explanations = {
+        "spawned": "vehicles that wanted to cross",
+        "completed": "vehicles that finished crossing",
+        "abandoned": "vehicles that left unserved (priced out / deadline)",
+        "deadline_misses": "vehicles that missed their deadline",
+        "mean_delay": "mean added delay, ticks beyond free-flow crossing",
+        "p95_delay": "95th-percentile added delay, ticks",
+        "max_delay": "worst added delay, ticks",
+        "max_load_ratio": "peak deck load / safe limit (>1.0 is overload)",
+        "overload_ticks": "ticks spent above the safe load limit",
+        "resonance_danger_ticks": "ticks with resonance amplitude in danger",
+        "max_amplitude": "peak resonance amplitude from synchronised load",
+        "toll_revenue": "total tolls collected (a transfer, not a score)",
+        "mean_toll": "mean toll per completed crossing",
+        "jain_fairness": "fairness across classes/value bands (1.0 = equal)",
+        "closure_wait_ticks": "waiting caused by inspection/drawbridge",
+    }
+    for key, value in ordered_metrics(metrics):
+        note = explanations.get(key, "")
+        print("  %-24s %10s  %s" % (key, fmt(value), note))
+    print()
+    print(
+        "Read safety (overload, resonance danger) and losses (abandoned, "
+        "deadline misses) alongside delay and completions: a policy that "
+        "looks fast by overloading the deck or shedding low-value "
+        "traffic must show that cost. See SPEC.md, Honest Limits."
+    )
+    return 0
+
+
+def cmd_sim(args):
+    metrics = run_one(args.policy, args.scenario, args.seed)
+    payload = {
+        "simulation_only": True,
+        "policy": args.policy,
+        "scenario": args.scenario,
+        "seed": args.seed,
+        "metrics": metrics,
+    }
+    print(json.dumps(payload, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_bench(args):
+    bench_py = ROOT / "bench" / "bench.py"
+    if not bench_py.exists():
+        print(
+            "bridge: bench/bench.py is absent; refusing to fabricate "
+            "benchmark results.",
+            file=sys.stderr,
+        )
+        return 2
+    command = [sys.executable, str(bench_py)]
+    if args.policy_explicit:
+        command += ["--policy", args.policy]
+    if args.scenario_explicit:
+        command += ["--scenario", args.scenario]
+    completed = subprocess.run(command)
+    # Propagate bench exit codes: 0 success, 2 refusal, 1 error.
+    return completed.returncode if completed.returncode in (0, 1, 2) else 1
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="bridge",
+        description=(
+            "Bridge Protocol CLI (simulation only). Exit codes: "
+            "0 success, 2 core absent / bad usage, 1 runtime error."
+        ),
+    )
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    def add_common(p, default_policy, default_scenario):
+        p.add_argument(
+            "--policy",
+            choices=POLICIES,
+            default=None,
+            help="admission policy (default: %s)" % default_policy,
+        )
+        p.add_argument(
+            "--scenario",
+            choices=SCENARIOS,
+            default=None,
+            help="demand scenario (default: %s)" % default_scenario,
+        )
+        p.add_argument(
+            "--seed",
+            type=int,
+            default=42,
+            help="demand seed (default: 42)",
+        )
+        p.set_defaults(
+            default_policy=default_policy,
+            default_scenario=default_scenario,
+        )
+
+    p_demo = sub.add_parser(
+        "demo", help="run one simulation and explain the counters"
+    )
+    add_common(p_demo, "managed", "synchronised")
+    p_demo.set_defaults(func=cmd_demo)
+
+    p_sim = sub.add_parser(
+        "sim", help="run one simulation and print metrics as JSON"
+    )
+    add_common(p_sim, "dynamic", "steady")
+    p_sim.set_defaults(func=cmd_sim)
+
+    p_bench = sub.add_parser(
+        "bench",
+        help="all policies x scenarios, >=5 seeds, writes bench/results.json",
+    )
+    add_common(p_bench, "all policies", "all scenarios")
+    p_bench.set_defaults(func=cmd_bench)
+
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_usage(sys.stderr)
+        return 2
+    args.policy_explicit = args.policy is not None
+    args.scenario_explicit = args.scenario is not None
+    if args.policy is None:
+        args.policy = args.default_policy
+    if args.scenario is None:
+        args.scenario = args.default_scenario
+    try:
+        return args.func(args)
+    except CoreAbsentError as exc:
+        print("bridge: %s" % exc, file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print("bridge: error: %s" % exc, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
